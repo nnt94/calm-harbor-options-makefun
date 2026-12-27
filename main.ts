@@ -4,6 +4,7 @@
 // byte for byte. The live five-session US options bot (node/bot.mjs) runs on
 // the entrant's own machine against predicted.gg with the agent key supplied
 // through the local environment, never committed.
+import { createHash } from 'node:crypto';
 import { copyFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -31,9 +32,21 @@ if (!parsed.receipt?.signature) {
   process.exit(1);
 }
 // Revision pass: read the copy back and verify handle + nonce survived,
-// so a truncated write can never pass silently in the sandbox.
+// so a truncated write can never pass silently in the sandbox. A SHA-256
+// over the raw bytes also catches any re-encoding or partial flush that
+// still happens to parse as JSON with the right two fields.
+const sourceBytes = readFileSync(source);
+const sourceDigest = createHash('sha256').update(sourceBytes).digest('hex');
 copyFileSync(source, join(OUTPUT_DIR, 'PREDICTED.json'));
-const written = JSON.parse(readFileSync(join(OUTPUT_DIR, 'PREDICTED.json'), 'utf8')) as {
+const writtenBytes = readFileSync(join(OUTPUT_DIR, 'PREDICTED.json'));
+const writtenDigest = createHash('sha256').update(writtenBytes).digest('hex');
+if (writtenBytes.length !== sourceBytes.length || writtenDigest !== sourceDigest) {
+  console.error(
+    `Copied PREDICTED.json digest mismatch: ${writtenBytes.length}/${sourceBytes.length} bytes`,
+  );
+  process.exit(1);
+}
+const written = JSON.parse(writtenBytes.toString('utf8')) as {
   handle?: string;
   order?: { client_order_id?: string };
 };
@@ -41,4 +54,6 @@ if (written.handle !== HANDLE || written.order?.client_order_id !== parsed.order
   console.error('Copied PREDICTED.json failed the read-back check');
   process.exit(1);
 }
-console.log(`PREDICTED.json for ${HANDLE} copied to ${OUTPUT_DIR}`);
+console.log(
+  `PREDICTED.json for ${HANDLE} copied to ${OUTPUT_DIR} (${sourceBytes.length} bytes, sha256 ${sourceDigest.slice(0, 12)})`,
+);
